@@ -1,0 +1,16 @@
+{
+  "name": "kairo_bot",
+  "version": "1.0.0",
+  "description": "",
+  "main": "app.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "highrise.sdk": "^1.1.7",
+    "highrise.sdk.dev": "^2.4.0"
+  }
+}
