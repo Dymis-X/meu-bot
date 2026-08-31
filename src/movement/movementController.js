@@ -22,19 +22,19 @@ class MovementController {
   registerListeners() {
     if (!this.bot || typeof this.bot.on !== "function" || this.isListening) return this;
 
-    this.bot.on("playerMove", (user, position) => {
+    this.bot.on("Movement", (user, position) => {
       if (user && user.id) {
         snapshotPlayerPosition(user, position);
       }
     });
 
-    this.bot.on("playerLeave", (user) => {
+    this.bot.on("UserLeft", (user) => {
       if (user && user.id) {
         removePlayerPosition(user.id);
       }
     });
 
-    this.bot.on("ready", () => {
+    this.bot.on("Ready", () => {
       this.scheduleWander();
     });
 
@@ -91,7 +91,7 @@ class MovementController {
   }
 
   scheduleWander(delay = null) {
-    if (!this.bot || !this.bot.move || typeof this.bot.move.walk !== "function") return null;
+    if (!this.bot || !this.bot.player || typeof this.bot.player.walk !== "function") return null;
 
     if (this.wanderTimer) clearTimeout(this.wanderTimer);
 
@@ -104,7 +104,7 @@ class MovementController {
   }
 
   async wander() {
-    if (!this.bot || !this.bot.move || typeof this.bot.move.walk !== "function") return null;
+    if (!this.bot || !this.bot.player || typeof this.bot.player.walk !== "function") return null;
     if (!this.isSocketReady()) return null;
     if (!this.canMove()) {
       this.scheduleWander();
@@ -128,7 +128,7 @@ class MovementController {
     });
 
     try {
-      await this.bot.move.walk(x, y, z, facing);
+      await this.bot.player.walk(x, y, z, facing);
       this.scheduleWander();
       return { action: "wander", x, y, z, facing };
     } catch (error) {
@@ -179,7 +179,7 @@ class MovementController {
       });
 
       try {
-        await this.bot.move.walk(targetX, targetY, targetZ, facing);
+        await this.bot.player.walk(targetX, targetY, targetZ, facing);
         return { action: "move_to_player", userId: intent.userId, x: targetX, y: targetY, z: targetZ, facing };
       } catch (error) {
         console.warn("[MOVEMENT] Falha ao seguir player:", error.message || error);

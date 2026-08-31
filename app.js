@@ -1,14 +1,24 @@
 // This is a simple example of how to use the Highrise SDK to create a bot.
+require("dotenv").config();
+
 const fs = require("fs");
 const path = require("path");
-const { Highrise, Events, Emotes, Facing, Movements, Users } = require("highrise.sdk.dev");
+const { Highrise } = require("highrise.bot");
 const OpenAI = require("openai");
 const MemoryService = require("./services/memory");
 const MovementController = require("./src/movement/movementController");
+const {
+  getRandomJoinMessage,
+  getRandomLeaveMessage,
+  getRandomUnknownCommandMessage,
+  buildCommandListText,
+  buildEmoteListText,
+  splitMessageParts
+} = require("./src/config/messages");
 
-const token ="98e5a761829ef63a8bf343f91e4ed6d8242d59d1e993a36b7c7f04bc1da15487";
-const room = "6a920901203bcba68944c6f1";
-const nvidiaApiKey ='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'
+const token = process.env.BOT_TOKEN || "";
+const room = process.env.ROOM_ID || "";
+const nvidiaApiKey = process.env.NVIDIA_API_KEY || "";
 const memoryService = new MemoryService(path.join(__dirname, "data", "memory.json"));
 
 const openai = nvidiaApiKey ? new OpenAI({
@@ -16,18 +26,123 @@ const openai = nvidiaApiKey ? new OpenAI({
   baseURL: "https://integrate.api.nvidia.com/v1"
 }) : null;
 
-const bot = new Highrise({
-  Events: [
-    Events.Messages,
-    Events.Joins,
-    Events.Leaves,
-    Events.DirectMessages,
-    Events.Emotes,
-    Events.Movements
-  ],
-  AutoFetchMessages: true, // Fetches messages on direct message events.
-  Cache: true // Caches players in the room.
-});
+const bot = new Highrise();
+
+const getEmotes = () => {
+  if (!bot || !bot.emotes || typeof bot.emotes.getAll !== "function") return [];
+  return bot.emotes.getAll();
+};
+
+const normalizeEmoteKeyword = (value = "") => String(value || "")
+  .toLowerCase()
+  .replace(/[_-]+/g, " ")
+  .replace(/[^a-z0-9\s]/g, " ")
+  .replace(/\s+/g, " ")
+  .trim();
+
+const levenshteinDistance = (left, right) => {
+  const source = left || "";
+  const target = right || "";
+  const matrix = Array.from({ length: source.length + 1 }, () => Array(target.length + 1).fill(0));
+
+  for (let i = 0; i <= source.length; i += 1) matrix[i][0] = i;
+  for (let j = 0; j <= target.length; j += 1) matrix[0][j] = j;
+
+  for (let i = 1; i <= source.length; i += 1) {
+    for (let j = 1; j <= target.length; j += 1) {
+      const cost = source[i - 1] === target[j - 1] ? 0 : 1;
+      matrix[i][j] = Math.min(
+        matrix[i - 1][j] + 1,
+        matrix[i][j - 1] + 1,
+        matrix[i - 1][j - 1] + cost
+      );
+    }
+  }
+
+  return matrix[source.length][target.length];
+};
+
+const scoreEmoteNameMatch = (candidate, target) => {
+  const left = normalizeEmoteKeyword(candidate);
+  const right = normalizeEmoteKeyword(target);
+
+  if (!left || !right) return 0;
+  if (left === right) return 1;
+
+  const leftWords = left.split(" ");
+  const rightWords = right.split(" ");
+  const leftIncludesAll = rightWords.every((word) => leftWords.includes(word));
+  const rightIncludesAll = leftWords.every((word) => rightWords.includes(word));
+  if (leftIncludesAll || rightIncludesAll) return 0.9;
+
+  const distance = levenshteinDistance(left, right);
+  const maxLength = Math.max(left.length, right.length) || 1;
+  return 1 - distance / maxLength;
+};
+
+const resolveEmoteByText = (text) => {
+  const emotes = getEmotes();
+  if (!Array.isArray(emotes) || emotes.length === 0) return null;
+
+  const rawText = String(text ?? "").trim();
+  if (!rawText) return null;
+
+  const numeric = Number(rawText);
+  if (Number.isInteger(numeric) && numeric > 0) {
+    const index = numeric - 1;
+    return emotes[index] || null;
+  }
+
+  const normalized = String(rawText).replace(/^!+/, "").trim();
+  if (!normalized) return null;
+
+  let bestMatch = null;
+  let bestScore = 0.65;
+
+  for (const emote of emotes) {
+    const name = String(emote?.name || emote?.id || "");
+    const score = scoreEmoteNameMatch(name, normalized);
+    if (score > bestScore) {
+      bestScore = score;
+      bestMatch = emote;
+    }
+  }
+
+  return bestMatch;
+};
+
+const parseEmoteRequest = (text) => {
+  const raw = String(text ?? "").trim();
+  if (!raw) return null;
+
+  const startsWithBang = /^!+/.test(raw);
+  const withoutPrefix = raw.replace(/^!+/, "").trim();
+  if (!withoutPrefix) return null;
+
+  if (startsWithBang) {
+    if (/^\d+$/.test(withoutPrefix)) return null;
+    return {
+      candidate: withoutPrefix,
+      isLoop: true
+    };
+  }
+
+  const loopMatch = raw.match(/^(.+?)\s+loop$/i);
+  if (loopMatch) {
+    const candidate = loopMatch[1].trim();
+    if (!candidate || /^\d+$/.test(candidate)) return null;
+    return {
+      candidate,
+      isLoop: true
+    };
+  }
+
+  if (/^\d+$/.test(raw)) return null;
+  return {
+    candidate: raw,
+    isLoop: false
+  };
+};
 
 const movementController = new MovementController(bot);
 movementController.registerListeners();
@@ -44,22 +159,50 @@ function decideMovementIntentFromPrompt(prompt = "", userId = null) {
   return { action: "wander" };
 }
 
-const getCommandList = () => {
-  return [
-    "?kairo <pergunta> - Pergunte algo para a IA",
-    "!kairo - Mensagem pública de teste",
-    "#kairo - Mensagem privada (sussurro)",
-    "Digite um número para usar um emote",
-    "!<número> - Reproduz o emote em loop",
-    "0 - Para todos os loops de emotes",
-    "hi - Mensagem de teste em DM"
-  ].join("\n");
-};
+const getCommandList = () => buildCommandListText();
 
-const getEmoteList = () => {
-  return Object.keys(Emotes)
-    .map((emoteName, index) => `${index + 1} - ${emoteName}`)
-    .join("\n");
+const getEmoteList = () => buildEmoteListText(getEmotes());
+
+const sendDirectTextToUser = async (user, messageText) => {
+  const parts = splitMessageParts(messageText, 2000);
+
+  try {
+    const conversationsResponse = await bot.direct.conversations.list();
+    const conversations = Array.isArray(conversationsResponse?.conversations)
+      ? conversationsResponse.conversations
+      : [];
+
+    const conversation = conversations.find((entry) => Array.isArray(entry.memberIds) && entry.memberIds.includes(user.id));
+
+    if (conversation && conversation.id) {
+      for (const part of parts) {
+        const result = await bot.direct.send(conversation.id, part);
+        if (result && typeof result.hasError === "function" && result.hasError()) {
+          await bot.whisper.send(user.id, "❌ Não consegui enviar a mensagem para a tua DM.");
+          return false;
+        }
+      }
+      return true;
+    }
+
+    for (const part of parts) {
+      const result = await bot.direct.broadcast([user.id], part);
+      if (result && typeof result.hasError === "function" && result.hasError()) {
+        await bot.whisper.send(user.id, "❌ Não consegui enviar a mensagem para a tua DM.");
+        return false;
+      }
+    }
+
+    return true;
+  } catch (error) {
+    console.error("[DM] Falha ao enviar mensagem direta:", error);
+    try {
+      await bot.whisper.send(user.id, "❌ Não consegui enviar a mensagem para a tua DM.");
+    } catch (whisperError) {
+      console.error("[DM] Falha ao enviar erro via whisper:", whisperError);
+    }
+    return false;
+  }
 };
 
 const emoteLoops = new Map();
@@ -82,22 +225,25 @@ const stopAllLoops = () => {
 const EMOTE_LOOP_INTERVAL = 6000;
 
 const triggerEmote = (user, emoteNumber, isLoop = false) => {
-  const emotes = Object.keys(Emotes);
-  const index = Number(emoteNumber) - 1;
-  const emoteName = emotes[index];
+  const emotes = getEmotes();
 
-  if (!emoteName) return false;
+  let emote = null;
+  if (typeof emoteNumber === "string" && !/^\d+$/.test(emoteNumber.trim())) {
+    emote = resolveEmoteByText(emoteNumber);
+  } else {
+    const index = Number(emoteNumber) - 1;
+    emote = emotes[index] || null;
+  }
 
-  const emote = Emotes[emoteName];
+  if (!emote || !emote.id) return false;
 
   if (isLoop) {
     if (emoteLoops.has(user.id)) {
       stopUserLoop(user.id);
-      return true;
     }
 
     const loop = () => {
-      bot.player.emote(user.id, emote.id);
+      bot.player.emote(emote.id, user.id);
       const nextTimeout = setTimeout(loop, EMOTE_LOOP_INTERVAL);
       emoteLoops.set(user.id, nextTimeout);
     };
@@ -107,7 +253,7 @@ const triggerEmote = (user, emoteNumber, isLoop = false) => {
     return true;
   }
 
-  bot.player.emote(user.id, emote.id);
+  bot.player.emote(emote.id, user.id);
   return true;
 };
 
@@ -218,47 +364,43 @@ async function decideMemorySave(user, message, response) {
 
 //Mensagems/Ações de Públicas e Privadas da Sala!
 
-// Listen for the ready event.
-bot.on('ready', (session) => {
-  console.log(`Bot está online em ${session.room_info.room_name}.`.cyan);
-  
+bot.once("Ready", (metadata) => {
+  console.log(`Bot está online em ${metadata.room.roomName}.`);
 });
 
-
-bot.on("playerJoin", (user) => {
+bot.on("UserJoined", async (user) => {
   console.log(`[Entrou]: ${user.username} entrou na sala.`);
 
-  bot.message.send(`Bem-vindo(a) ${user.username} à sala!`);
-  bot.whisper.send(
-    user.id,
-    `Bem-vindo(a) ${user.username}!\n\nComandos disponíveis:\n${getCommandList()}\n\nEmotes disponíveis:\n${getEmoteList()}`
-  );
-  bot.player.emote(user.id, Emotes.wave.id);
+  await bot.message.send(getRandomJoinMessage(user.username));
+
+  const wave = getEmotes().find((emote) => (emote.name || emote.id).toLowerCase() === "wave");
+  if (wave) {
+    await bot.player.emote(wave.id, user.id);
+  }
 });
 
-bot.on("playerLeave", (user) => {
+bot.on("UserLeft", (user) => {
   if (user && user.id) {
     stopUserLoop(user.id);
   }
 
   console.log(`[Saiu]: ${user.username} saiu da sala.`);
-  bot.message.send(`${user.username} saiu da sala!`);
+  bot.message.send(getRandomLeaveMessage(user.username));
 });
 
 //Chat
-bot.on("chatCreate", async (user, message) => {
-  console.log(`[CHAT]: ${user.username}: ${message}`);
+bot.on("Chat", async (user, message) => {
+  const texto = String(message?.content || "").trim();
+  const command = typeof message?.command === "function" ? message.command() : null;
+  console.log(`[CHAT]: ${user.username}: ${texto}`);
 
-  if (bot.id === user.id) return;
-
-  const texto = String(message || "").trim();
+  if (bot.metadata && bot.metadata.botId === user.id) return;
 
   if (texto.startsWith("?kairo")) {
     const pergunta = texto.replace(/^\?kairo\s*/i, "").trim();
     const resposta = await askKairo(pergunta || "Olá! Me apresente.", user.id, texto, user.username);
     await decideMemorySave(user, texto, resposta);
 
-    // KAIRO = cérebro (IA), CORPO = execução física (movimento).
     const movementIntent = decideMovementIntentFromPrompt(pergunta, user.id);
     if (movementIntent && movementIntent.action === "stop") {
       await movementController.executeIntent(movementIntent);
@@ -271,16 +413,27 @@ bot.on("chatCreate", async (user, message) => {
     return bot.message.send(resposta);
   }
 
-  //Menssagem Pública
   if (texto.includes("!kairo")) {
-    bot.message.send("Mensagem de teste pública");
+    await bot.message.send("Mensagem de teste pública");
   }
 
-  if (texto === "!help") {
-    bot.whisper.send(
-      user.id,
-      `Bem-vindo(a) ${user.username}!\n\nComandos disponíveis:\n${getCommandList()}\n\nEmotes disponíveis:\n${getEmoteList()}`
-    );
+  if (command === "!help") {
+    const sent = await sendDirectTextToUser(user, getCommandList());
+    if (!sent) return;
+    await bot.whisper.send(user.id, "📩 Enviei a lista de comandos na tua DM.");
+    return;
+  }
+
+  if (command === "!emotes") {
+    const sent = await sendDirectTextToUser(user, getEmoteList());
+    if (!sent) return;
+    await bot.whisper.send(user.id, "🎭 Enviei a lista completa de emotes na tua DM.");
+    return;
+  }
+
+  if (command === "0") {
+    stopAllLoops();
+    return;
   }
 
   if (texto === "0") {
@@ -288,48 +441,66 @@ bot.on("chatCreate", async (user, message) => {
     return;
   }
 
-  //Menssagem Privada(Sussurro)
   if (texto.includes("#kairo")) {
-    bot.whisper.send(user.id, "Mensagem de teste privada");
+    await bot.whisper.send(user.id, "Mensagem de teste privada");
   }
 
-  //Emotes!
-  const loopMatch = texto.match(/^!(\d+)$/);
   const singleMatch = texto.match(/^(\d+)$/);
-
-  if (loopMatch) {
-    const emotes = Object.keys(Emotes);
-    const emoteIndex = Number(loopMatch[1]) - 1;
-    if (!emotes[emoteIndex]) return;
-    return triggerEmote(user, loopMatch[1], true);
-  }
-
   if (singleMatch) {
-    const emotes = Object.keys(Emotes);
-    const emoteIndex = Number(singleMatch[1]) - 1;
-    if (!emotes[emoteIndex]) return;
     return triggerEmote(user, singleMatch[1], false);
   }
-});
 
-// Menssagem Privada(DM)
+  const parsedEmoteRequest = parseEmoteRequest(texto);
+  if (parsedEmoteRequest) {
+    const emote = resolveEmoteByText(parsedEmoteRequest.candidate);
+    if (emote) {
+      return triggerEmote(user, emote.name || emote.id, parsedEmoteRequest.isLoop);
+    }
+  }
 
-bot.on("messageCreate", (user_id, data, message) => {
-  console.log(`[DIRECT MESSAGE]: ${user_id}:${data.id} - ${message}`);
-  if(bot.id===user_id)return;
+  if (command && command.startsWith("!")) {
+    const withoutBang = command.replace(/^!+/, "");
+    if (withoutBang && withoutBang !== "help" && withoutBang !== "emotes" && withoutBang !== "stop" && !/^\d+$/.test(withoutBang)) {
+      const emote = resolveEmoteByText(withoutBang);
+      if (emote) {
+        return triggerEmote(user, emote.name || emote.id, true);
+      }
+    }
+  }
 
-  if(message === "hi"){
-    bot.direct.send(data.id, "Menssagem de teste privada(DM)");
+  const namedEmote = resolveEmoteByText(texto);
+  if (namedEmote) {
+    return triggerEmote(user, namedEmote.name || namedEmote.id, false);
+  }
 
+  if (command && command.startsWith("!")) {
+    await bot.whisper.send(user.id, getRandomUnknownCommandMessage(user.username));
   }
 });
 
+bot.on("Direct", async (user, message, conversation) => {
+  const directText = String(message?.content || "").trim();
+  console.log(`[DIRECT MESSAGE]: ${user.id}:${conversation?.id || "dm"} - ${directText}`);
 
+  if (bot.metadata && bot.metadata.botId === user.id) return;
 
-bot.on('error', (message) => {
-  console.log("!"+message.red+"!");
+  if (directText === "hi") {
+    await bot.direct.send(conversation.id, "Mensagem de teste privada(DM)");
+  }
 });
 
+bot.on('error', (message) => {
+  console.log("!" + message + "!");
+});
 
-// Login to the room.
 bot.login(token, room);
+
+module.exports = {
+  getEmotes,
+  resolveEmoteByText,
+  parseEmoteRequest,
+  triggerEmote,
+  stopAllLoops,
+  stopUserLoop,
+  EMOTE_LOOP_INTERVAL
+};
