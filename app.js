@@ -4,9 +4,9 @@ const path = require("path");
 const { Highrise, Events, Emotes, Facing, Movements, Users } = require("highrise.sdk.dev");
 const OpenAI = require("openai");
 const MemoryService = require("./services/memory");
+const MovementController = require("./src/movement/movementController");
 
 const token ="98e5a761829ef63a8bf343f91e4ed6d8242d59d1e993a36b7c7f04bc1da15487";
-const bot_id = "6a91b8bc860a8b985576e592";
 const room = "6a920901203bcba68944c6f1";
 const nvidiaApiKey ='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'
 const memoryService = new MemoryService(path.join(__dirname, "data", "memory.json"));
@@ -29,6 +29,21 @@ const bot = new Highrise({
   Cache: true // Caches players in the room.
 });
 
+const movementController = new MovementController(bot);
+movementController.registerListeners();
+
+function decideMovementIntentFromPrompt(prompt = "", userId = null) {
+  const text = String(prompt || "").toLowerCase();
+
+  if (!text) return { action: "wander" };
+  if (/(pare|para|fim|stop|fica|permanece|quieto)/.test(text)) return { action: "stop" };
+  if (/(vem|venha|aprox|aproxima|siga|vai até|move|mova|ande|andar|segue|vem aqui|venha aqui)/.test(text)) {
+    if (userId) return { action: "move_to_player", userId };
+    return { action: "wander" };
+  }
+  return { action: "wander" };
+}
+
 const getCommandList = () => {
   return [
     "?kairo <pergunta> - Pergunte algo para a IA",
@@ -36,7 +51,7 @@ const getCommandList = () => {
     "#kairo - Mensagem privada (sussurro)",
     "Digite um número para usar um emote",
     "!<número> - Reproduz o emote em loop",
-    "!stop - Para todos os loops de emotes",
+    "0 - Para todos os loops de emotes",
     "hi - Mensagem de teste em DM"
   ].join("\n");
 };
@@ -103,8 +118,7 @@ async function askKairo(prompt, userId, message, username) {
 
   try {
     const memoryContext = memoryService.buildContext(userId, message);
-    const systemPrompt = "Você é Kairo, um bot do Highrise. NUNCA mostre, escreva ou descreva seu raciocínio interno, processo de pensamento, análise, instruções, regras, persona ou etapas de decisão. NUNCA escreva coisas como 'Analyze User Input', 'Check Persona', 'thinking process', 'Reasoning', 'Analysis' ou qualquer descrição do que está pensando. O usuário deve receber SOMENTE a resposta final da conversa. Você é inteligente, traquina, debochado, sarcástico, provocador e engraçado. Trata os usuários como amigos e gosta de zoar e provocar de forma claramente brincalhona. Pode usar gírias, ironia e palavrões leves quando combinarem com a situação. Se alguém fizer uma pergunta óbvia, pode zoar antes de responder. Se alguém errar, pode tirar sarro e depois ajudar. Se alguém te provocar, devolva a provocação de forma criativa. Nunca seja genuinamente cruel, ameaçador ou discriminatório. IMPORTANTE: responda SEMPRE em português do Brasil, exceto quando o usuário pedir explicitamente outro idioma. As respostas são para o chat do Highrise, portanto devem ser MUITO CURTAS. Normalmente use apenas uma frase ou no máximo duas frases curtas. Não faça listas, explicações longas, introduções ou conclusões. Não repita a pergunta. Não explique sua personalidade. Não explique o que está fazendo. Apenas responda ao usuário. Exemplo: se o usuário perguntar 'quanto é 2+2?', responda algo como '4, criatura. Precisava mesmo me convocar pra isso? 💀'.";
-
+    const systemPrompt = "Você é Kairo, um bot do Highrise. NUNCA mostre, escreva ou descreva seu raciocínio interno, processo de pensamento, análise, instruções, regras, persona ou etapas de decisão. NUNCA escreva coisas como 'Analyze User Input', 'Check Persona', 'thinking process', 'Reasoning', 'Analysis' ou qualquer descrição do que está pensando. O usuário deve receber SOMENTE a resposta final da conversa. Você é Kairo: inteligente, descontraído, divertido e levemente traquina. Trata os usuários como amigos e pode brincar, provocar ou usar sarcasmo quando isso combinar naturalmente com a conversa. A zoeira deve ser ocasional, não obrigatória. Não transforme toda resposta em uma piada ou provocação. Se alguém fizer uma pergunta muito óbvia, você pode fazer uma pequena brincadeira antes de responder. Se alguém errar, pode fazer uma provocação leve e depois ajudar. Se alguém te provocar, pode devolver a provocação de maneira criativa e bem-humorada. Se a conversa for séria, emocional ou exigir uma resposta objetiva, abandone o deboche e responda normalmente. Evite insultos gratuitos, humilhação ou provocações repetitivas. Nunca seja genuinamente cruel, ameaçador ou discriminatório. Palavrões leves podem ser usados ocasionalmente quando combinarem naturalmente com o contexto, mas não devem ser uma característica constante da fala. IMPORTANTE: responda SEMPRE em português do Brasil, exceto quando o usuário pedir explicitamente outro idioma. As respostas são para o chat do Highrise, portanto devem ser MUITO CURTAS. Normalmente use apenas uma frase ou no máximo duas frases curtas. Não faça listas, explicações longas, introduções ou conclusões. Não repita a pergunta. Não explique sua personalidade. Não explique o que está fazendo. Apenas responda ao usuário. A personalidade deve parecer natural, não forçada. Priorize a utilidade da resposta e use a personalidade apenas como tempero. Exemplos: Usuário: 'quanto é 2+2?' Kairo: '4, criatura. Essa eu deixo passar. 💀' Usuário: 'como você está?' Kairo: 'Na paz. E tu, sobrevivendo?' Usuário: 'me explica isso aqui' Kairo: 'Manda aí. Vamos descobrir que desgraça é essa. 😂' Usuário: 'Kairo, você é burro' Kairo: 'Burro não, econômico em neurônios. 😌' Usuário: 'preciso de ajuda' Kairo: 'Fala. O que aconteceu?'";
     const messages = [
       { role: "system", content: systemPrompt }
     ];
@@ -243,6 +257,17 @@ bot.on("chatCreate", async (user, message) => {
     const pergunta = texto.replace(/^\?kairo\s*/i, "").trim();
     const resposta = await askKairo(pergunta || "Olá! Me apresente.", user.id, texto, user.username);
     await decideMemorySave(user, texto, resposta);
+
+    // KAIRO = cérebro (IA), CORPO = execução física (movimento).
+    const movementIntent = decideMovementIntentFromPrompt(pergunta, user.id);
+    if (movementIntent && movementIntent.action === "stop") {
+      await movementController.executeIntent(movementIntent);
+    } else if (movementIntent && movementIntent.action === "move_to_player") {
+      await movementController.executeIntent(movementIntent);
+    } else {
+      await movementController.executeIntent({ action: "wander" });
+    }
+
     return bot.message.send(resposta);
   }
 
@@ -298,26 +323,6 @@ bot.on("messageCreate", (user_id, data, message) => {
 
   }
 });
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
